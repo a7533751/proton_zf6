@@ -1942,6 +1942,14 @@ static int qti_haptics_add_debugfs(struct qti_hap_chip *chip)
 			goto cleanup;
 		}
 	}
+//=====================================
+//add for tune constant play_rate_us & vmax & brake
+{
+	struct qti_hap_effect *effect;
+	struct qti_hap_config *config = &chip->config;
+	struct dentry *file;
+
+		effect_dir = debugfs_create_dir("constant", hap_dir);
 
 	chip->hap_debugfs = hap_dir;
 	return 0;
