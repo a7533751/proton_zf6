@@ -236,6 +236,116 @@ struct qti_hap_chip {
 static int wf_repeat[8] = {1, 2, 4, 8, 16, 32, 64, 128};
 static int wf_s_repeat[4] = {1, 2, 4, 8};
 
+static int qti_haptics_playback(struct input_dev *dev, int effect_id, int val);
+static int qti_haptics_lra_auto_res_enable(struct qti_hap_chip *chip, bool en);
+static int qti_haptics_module_en(struct qti_hap_chip *chip, bool en);
+static int qti_haptics_play(struct qti_hap_chip *chip, bool play);
+static int qti_haptics_load_constant_waveform(struct qti_hap_chip *chip);
+static void qti_haptics_set_gain(struct input_dev *dev, u16 gain);
+static int qti_haptics_erase(struct input_dev *dev, int effect_id);
+static int qti_haptics_config_vmax(struct qti_hap_chip *chip, int vmax_mv);
+
+static ssize_t vibrator_on_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	int tmp = 0;
+	int rc = 0;
+	struct qti_hap_chip *qti_data = dev_get_drvdata(dev);
+	//struct qti_hap_chip *chip_dev = input_get_drvdata(qti_hap_chip *dev);
+	tmp = buf[0] - 48;
+
+	if (tmp == 0) {
+		rc = qti_haptics_playback(qti_data->input_dev, 0, 0);
+		rc =  qti_haptics_erase(qti_data->input_dev, 0);
+	} else if (tmp == 1) {
+		rc = qti_haptics_playback(qti_data->input_dev, 0, 1);
+	}
+	return count;
+}
+
+static ssize_t vibrator_on_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return -EPERM;
+}
+
+static ssize_t qpnp_haptics_show_state(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct qti_hap_chip *qti_data = dev_get_drvdata(dev);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", qti_data->module_en);
+}
+
+static ssize_t qpnp_haptics_store_state(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	return -EPERM;
+}
+
+static ssize_t qpnp_haptics_show_duration(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return -EPERM;
+}
+
+static ssize_t qpnp_haptics_store_duration(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct qti_hap_chip *qti_data = dev_get_drvdata(dev);
+	u32 val;
+	int rc, tmp;
+	ktime_t rem;
+	s64 time_us;
+	s16 level;
+
+	rc = kstrtouint(buf, 0, &val);
+	if (rc < 0)
+		return rc;
+
+	/* setting 0 on duration is NOP for now */
+	if (val <= 0)
+		return count;
+
+	if (hrtimer_active(&qti_data->hap_disable_timer)) {
+		rem = hrtimer_get_remaining(&qti_data->hap_disable_timer);
+		time_us = ktime_to_us(rem);
+		dev_dbg(qti_data->dev, "waiting for playing clear sequence: %lld us\n", time_us);
+		usleep_range(time_us, time_us + 100);
+	}
+
+	//VMAX_MIN_PLAY_TIME_US		20000
+	//echo 25000
+
+	mutex_lock(&qti_data->param_lock);
+	qti_data->play.length_us = val * USEC_PER_MSEC;
+	level = 0x7fff;
+	qti_data->config.vmax_mv = 2900;
+	qti_data->config.play_rate_us = 4166;
+	tmp = level * qti_data->config.vmax_mv;
+	qti_data->play.vmax_mv = tmp / 0x7fff;
+
+	rc = qti_haptics_load_constant_waveform(qti_data);
+	if (rc < 0) {
+		dev_err(qti_data->dev, "Play constant waveform failed, rc=%d\n",rc);
+		return rc;
+	}
+	mutex_unlock(&qti_data->param_lock);
+
+	rc = qti_haptics_playback(qti_data->input_dev, 0, 1);
+	rc = qti_haptics_config_vmax(qti_data, qti_data->play.vmax_mv);
+
+	return count;
+}
+
+
+static struct device_attribute vibrator_attrs[] = {
+	__ATTR(vibrator_on, S_IRUGO|S_IWUSR, vibrator_on_show, vibrator_on_store),
+	__ATTR(state, S_IRUGO|S_IWUSR, qpnp_haptics_show_state, qpnp_haptics_store_state),
+	__ATTR(duration, S_IRUGO|S_IWUSR, qpnp_haptics_show_duration,
+		qpnp_haptics_store_duration),
+};
+
 static inline bool is_secure(u8 addr)
 {
 	return ((addr & 0xFF) > 0xD0);
@@ -897,6 +1007,7 @@ static int qti_haptics_upload_effect(struct input_dev *dev,
 
 		dev_dbg(chip->dev, "upload effect %d, vmax_mv=%d\n",
 				chip->predefined[i].id, play->vmax_mv);
+
 		rc = qti_haptics_load_predefined_effect(chip, i);
 		if (rc < 0) {
 			dev_err(chip->dev, "Play predefined effect %d failed, rc=%d\n",
@@ -1943,6 +2054,22 @@ static int qti_haptics_probe(struct platform_device *pdev)
 	if (rc < 0)
 		dev_dbg(chip->dev, "create debugfs failed, rc=%d\n", rc);
 #endif
+
+	for (i = 0; i < ARRAY_SIZE(vibrator_attrs); i++) {
+		rc = sysfs_create_file(&pdev->dev.kobj,
+				&vibrator_attrs[i].attr);
+		if (rc < 0) {
+			dev_err(chip->dev, "Error in creating sysfs file, rc=%d\n",
+				rc);
+			goto sysfs_fail;
+		}
+	}
+
+//#ifdef CONFIG_DEBUG_FS
+	rc = qti_haptics_add_debugfs(chip);
+	if (rc < 0)
+		dev_dbg(chip->dev, "create debugfs failed, rc=%d\n", rc);
+//#endif
 	return 0;
 
 destroy_ff:
