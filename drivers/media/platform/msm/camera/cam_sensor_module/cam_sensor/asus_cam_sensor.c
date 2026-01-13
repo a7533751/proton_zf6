@@ -1080,7 +1080,6 @@ static int cover_dit_cal_data(struct cam_eeprom_ctrl_t *e_ctrl,uint32_t camera_i
 	int num, i;
 	char* load_file_name;
 	int wrong_data = 0;
-	int i;
 
 #ifdef DIT_CHKCALI
 	if(g_module_changed[camera_id])
