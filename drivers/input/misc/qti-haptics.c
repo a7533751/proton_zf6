@@ -1943,22 +1943,6 @@ static int qti_haptics_probe(struct platform_device *pdev)
 	if (rc < 0)
 		dev_dbg(chip->dev, "create debugfs failed, rc=%d\n", rc);
 #endif
-
-	for (i = 0; i < ARRAY_SIZE(vibrator_attrs); i++) {
-		rc = sysfs_create_file(&pdev->dev.kobj,
-				&vibrator_attrs[i].attr);
-		if (rc < 0) {
-			dev_err(chip->dev, "Error in creating sysfs file, rc=%d\n",
-				rc);
-			goto sysfs_fail;
-		}
-	}
-
-//#ifdef CONFIG_DEBUG_FS
-	rc = qti_haptics_add_debugfs(chip);
-	if (rc < 0)
-		dev_dbg(chip->dev, "create debugfs failed, rc=%d\n", rc);
-//#endif
 	return 0;
 
 destroy_ff:
