@@ -10663,16 +10663,225 @@ static void ufshcd_add_spm_lvl_sysfs_nodes(struct ufs_hba *hba)
 		dev_err(hba->dev, "Failed to create sysfs for spm_lvl\n");
 }
 
+static ssize_t ufshcd_health_desc_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct ufs_hba *hba = dev_get_drvdata(dev);
+	u8 *desc_buf = NULL;
+	int desc_len = QUERY_DESC_HEALTH_DEF_SIZE;
+	int ret, i;
+	int pos = 0;
+
+	if (!hba)
+		return -EINVAL;
+
+	pm_runtime_get_sync(hba->dev);
+
+	desc_buf = kzalloc(desc_len, GFP_KERNEL);
+	if (!desc_buf) {
+		ret = -ENOMEM;
+		goto out;
+	}
+
+	ret = ufshcd_query_descriptor_retry(hba, UPIU_QUERY_OPCODE_READ_DESC,
+					    QUERY_DESC_IDN_HEALTH, 0, 0,
+					    desc_buf, &desc_len);
+	if (ret)
+		goto out_free;
+
+	if (desc_len < QUERY_DESC_MIN_SIZE || desc_len > QUERY_DESC_MAX_SIZE) {
+		ret = -EINVAL;
+		goto out_free;
+	}
+
+	if (desc_buf[QUERY_DESC_DESC_TYPE_OFFSET] != QUERY_DESC_IDN_HEALTH) {
+		ret = -EINVAL;
+		goto out_free;
+	}
+
+	for (i = 0; i < desc_len; i++) {
+		if (pos >= (PAGE_SIZE - 3))
+			break;
+		pos += scnprintf(buf + pos, PAGE_SIZE - pos, "%02x",
+				 desc_buf[i]);
+	}
+	pos += scnprintf(buf + pos, PAGE_SIZE - pos, "\n");
+
+out_free:
+	kfree(desc_buf);
+out:
+	pm_runtime_put_sync(hba->dev);
+	if (ret)
+		return ret;
+	return pos;
+}
+
+static ssize_t ufshcd_health_desc_cn_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct ufs_hba *hba = dev_get_drvdata(dev);
+	u8 *desc_buf = NULL;
+	int desc_len = QUERY_DESC_HEALTH_DEF_SIZE;
+	int ret, i;
+	int pos = 0;
+	const char *pre_eol = "未知";
+	const char *life_a = "未知";
+	const char *life_b = "未知";
+
+	if (!hba)
+		return -EINVAL;
+
+	pm_runtime_get_sync(hba->dev);
+
+	desc_buf = kzalloc(desc_len, GFP_KERNEL);
+	if (!desc_buf) {
+		ret = -ENOMEM;
+		goto out;
+	}
+
+	ret = ufshcd_query_descriptor_retry(hba, UPIU_QUERY_OPCODE_READ_DESC,
+					    QUERY_DESC_IDN_HEALTH, 0, 0,
+					    desc_buf, &desc_len);
+	if (ret)
+		goto out_free;
+
+	if (desc_len < QUERY_DESC_MIN_SIZE || desc_len > QUERY_DESC_MAX_SIZE) {
+		ret = -EINVAL;
+		goto out_free;
+	}
+
+	if (desc_buf[QUERY_DESC_DESC_TYPE_OFFSET] != QUERY_DESC_IDN_HEALTH) {
+		ret = -EINVAL;
+		goto out_free;
+	}
+
+	pos += scnprintf(buf + pos, PAGE_SIZE - pos,
+			 "长度=0x%02x（%d字节）\n",
+			 desc_buf[QUERY_DESC_LENGTH_OFFSET],
+			 desc_buf[QUERY_DESC_LENGTH_OFFSET]);
+	pos += scnprintf(buf + pos, PAGE_SIZE - pos,
+			 "类型=0x%02x（健康描述符）\n",
+			 desc_buf[QUERY_DESC_DESC_TYPE_OFFSET]);
+
+	switch (desc_buf[2]) {
+	case 0x01:
+		pre_eol = "正常（预留块消耗 <80%）";
+		break;
+	case 0x02:
+		pre_eol = "警告（预留块消耗 ~80%）";
+		break;
+	case 0x03:
+		pre_eol = "严重（预留块消耗 ~90%）";
+		break;
+	default:
+		pre_eol = "未知/保留";
+		break;
+	}
+
+	if (desc_buf[3] >= 0x01 && desc_buf[3] <= 0x0A) {
+		static const char *life_tbl[] = {
+			"已使用 0-10%",
+			"已使用 10-20%",
+			"已使用 20-30%",
+			"已使用 30-40%",
+			"已使用 40-50%",
+			"已使用 50-60%",
+			"已使用 60-70%",
+			"已使用 70-80%",
+			"已使用 80-90%",
+			"已使用 90-100%",
+		};
+		life_a = life_tbl[desc_buf[3] - 0x01];
+	} else if (desc_buf[3] == 0x0B) {
+		life_a = "已使用超过 100%";
+	}
+
+	if (desc_buf[4] >= 0x01 && desc_buf[4] <= 0x0A) {
+		static const char *life_tbl[] = {
+			"已使用 0-10%",
+			"已使用 10-20%",
+			"已使用 20-30%",
+			"已使用 30-40%",
+			"已使用 40-50%",
+			"已使用 50-60%",
+			"已使用 60-70%",
+			"已使用 70-80%",
+			"已使用 80-90%",
+			"已使用 90-100%",
+		};
+		life_b = life_tbl[desc_buf[4] - 0x01];
+	} else if (desc_buf[4] == 0x0B) {
+		life_b = "已使用超过 100%";
+	}
+
+	pos += scnprintf(buf + pos, PAGE_SIZE - pos,
+			 "\n关键字段（通用定义）：\n");
+	pos += scnprintf(buf + pos, PAGE_SIZE - pos,
+			 "02: 预警状态(pre_eol_info)=0x%02x -> %s\n",
+			 desc_buf[2], pre_eol);
+	pos += scnprintf(buf + pos, PAGE_SIZE - pos,
+			 "03: 寿命估计A(life_time_a)=0x%02x -> %s\n",
+			 desc_buf[3], life_a);
+	pos += scnprintf(buf + pos, PAGE_SIZE - pos,
+			 "04: 寿命估计B(life_time_b)=0x%02x -> %s\n",
+			 desc_buf[4], life_b);
+	pos += scnprintf(buf + pos, PAGE_SIZE - pos,
+			 "说明: A/B 为两类寿命估计，具体算法由厂商定义\n");
+
+	pos += scnprintf(buf + pos, PAGE_SIZE - pos,
+			 "\n原始字节（偏移:值）：\n");
+	for (i = 0; i < desc_len; i++) {
+		if (pos >= (PAGE_SIZE - 6))
+			break;
+		pos += scnprintf(buf + pos, PAGE_SIZE - pos,
+				 "%02x:%02x%s",
+				 i, desc_buf[i],
+				 ((i + 1) % 16) ? " " : "\n");
+	}
+	if (pos < (PAGE_SIZE - 2))
+		pos += scnprintf(buf + pos, PAGE_SIZE - pos, "\n");
+
+out_free:
+	kfree(desc_buf);
+out:
+	pm_runtime_put_sync(hba->dev);
+	if (ret)
+		return ret;
+	return pos;
+}
+
+static void ufshcd_add_health_desc_sysfs_nodes(struct ufs_hba *hba)
+{
+	hba->health_desc_attr.show = ufshcd_health_desc_show;
+	hba->health_desc_attr.store = NULL;
+	sysfs_attr_init(&hba->health_desc_attr.attr);
+	hba->health_desc_attr.attr.name = "health_desc";
+	hba->health_desc_attr.attr.mode = 0444;
+	if (device_create_file(hba->dev, &hba->health_desc_attr))
+		dev_err(hba->dev, "Failed to create sysfs for health_desc\n");
+
+	hba->health_desc_cn_attr.show = ufshcd_health_desc_cn_show;
+	hba->health_desc_cn_attr.store = NULL;
+	sysfs_attr_init(&hba->health_desc_cn_attr.attr);
+	hba->health_desc_cn_attr.attr.name = "health_desc_cn";
+	hba->health_desc_cn_attr.attr.mode = 0444;
+	if (device_create_file(hba->dev, &hba->health_desc_cn_attr))
+		dev_err(hba->dev, "Failed to create sysfs for health_desc_cn\n");
+}
+
 static inline void ufshcd_add_sysfs_nodes(struct ufs_hba *hba)
 {
 	ufshcd_add_rpm_lvl_sysfs_nodes(hba);
 	ufshcd_add_spm_lvl_sysfs_nodes(hba);
+	ufshcd_add_health_desc_sysfs_nodes(hba);
 }
 
 static inline void ufshcd_remove_sysfs_nodes(struct ufs_hba *hba)
 {
 	device_remove_file(hba->dev, &hba->rpm_lvl_attr);
 	device_remove_file(hba->dev, &hba->spm_lvl_attr);
+	device_remove_file(hba->dev, &hba->health_desc_attr);
+	device_remove_file(hba->dev, &hba->health_desc_cn_attr);
 }
 
 static void __ufshcd_shutdown_clkscaling(struct ufs_hba *hba)

@@ -153,7 +153,12 @@ enum ufs_desc_def_size {
 	QUERY_DESC_INTERCONNECT_DEF_SIZE	= 0x06,
 	QUERY_DESC_GEOMETRY_DEF_SIZE		= 0x44,
 	QUERY_DESC_POWER_DEF_SIZE		= 0x62,
+	QUERY_DESC_HEALTH_DEF_SIZE		= 0x2A,
 };
+
+#ifndef QUERY_DESC_IDN_HEALTH
+#define QUERY_DESC_IDN_HEALTH	0x09
+#endif
 
 /* Unit descriptor parameters offsets in bytes*/
 enum unit_desc_param {
